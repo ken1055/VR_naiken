@@ -4,6 +4,7 @@
  * ルート:
  *   GET  /p/{id}          物件ビューア配信（ビューアHTMLに OGP + window.__PROPERTY__ を注入）
  *   GET  /p/{id}/qr.svg   物件URLの QR コード（?s= で流入元を焼き込み。既定 "qr"）
+ *   GET  /api/properties  プラットフォーム用の公開リスト（listed = 1 の掲載中物件だけ）
  *   POST /api/e           閲覧イベント beacon（main.js から送信）
  *   *    /api/admin/...   物件・業者の CRUD と集計（Authorization: Bearer ADMIN_TOKEN）
  *
@@ -19,7 +20,7 @@ const EVENTS = new Set(['view', 'scene_loaded', 'scene_load_error', 'teleport_us
 
 const CORS = {
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
 };
 
@@ -29,6 +30,11 @@ function newId(len) {
     let s = '';
     for (const b of buf) s += ID_ALPHABET[b % ID_ALPHABET.length];
     return s;
+}
+
+function num(v) {
+    const n = typeof v === 'number' ? v : parseFloat(v);
+    return isFinite(n) ? n : null;
 }
 
 function json(data, status, extra) {
@@ -73,6 +79,7 @@ export default {
         if ((m = path.match(/^\/p\/([a-z0-9-]{1,32})\/qr\.svg$/))) return qrSvg(m[1], url, env);
         if ((m = path.match(/^\/p\/([a-z0-9-]{1,32})\/?$/)))       return serveProperty(m[1], url, env);
         if (path === '/api/e' && request.method === 'POST')        return beacon(request, env);
+        if (path === '/api/properties' && request.method === 'GET') return publicList(url, env);
         if (path.indexOf('/api/admin/') === 0)                     return admin(request, url, env);
         if (path === '/') return new Response('vr-naiken platform', { headers: { 'Content-Type': 'text/plain' } });
         return new Response('Not Found', { status: 404 });
@@ -164,6 +171,34 @@ async function qrSvg(id, url, env) {
     });
 }
 
+// ---- GET /api/properties : プラットフォーム（地図・一覧）用の公開リスト ----
+// listed = 1 かつ掲載中の物件だけを返す。listed = 0 の物件は URL を知る人しか見られないまま。
+async function publicList(url, env) {
+    const rows = await env.DB.prepare(
+        'SELECT id, title, description, image_url, address, lat, lng, expires_at FROM properties ' +
+        "WHERE listed = 1 AND status = 'active' ORDER BY created_at DESC"
+    ).all();
+    const now = Date.now();
+    const items = rows.results
+        .filter(function (p) {
+            return !p.expires_at ||
+                Date.parse(p.expires_at + (p.expires_at.length <= 10 ? 'T23:59:59+09:00' : '')) >= now;
+        })
+        .map(function (p) {
+            return {
+                id: p.id,
+                title: p.title,
+                description: p.description,
+                image_url: p.image_url,
+                address: p.address,
+                lat: p.lat,
+                lng: p.lng,
+                url: url.origin + '/p/' + p.id + '?s=portal',
+            };
+        });
+    return json(items, 200, Object.assign({ 'Cache-Control': 'public, max-age=60' }, CORS));
+}
+
 // ---- POST /api/e : 閲覧イベント beacon ----
 async function beacon(request, env) {
     let data;
@@ -232,8 +267,8 @@ async function admin(request, url, env) {
         if (!b.title || !b.scene_url) return json({ error: 'title and scene_url are required' }, 400);
         const id = b.id || newId(8);
         await env.DB.prepare(
-            'INSERT INTO properties (id, org_id, title, description, scene_url, image_url, status, expires_at) ' +
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO properties (id, org_id, title, description, scene_url, image_url, address, lat, lng, listed, status, expires_at) ' +
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         ).bind(
             id,
             b.org_id || null,
@@ -241,6 +276,10 @@ async function admin(request, url, env) {
             String(b.description || ''),
             String(b.scene_url),
             String(b.image_url || ''),
+            String(b.address || ''),
+            num(b.lat),
+            num(b.lng),
+            b.listed ? 1 : 0,
             String(b.status || 'active'),
             b.expires_at || null
         ).run();
@@ -264,15 +303,19 @@ async function admin(request, url, env) {
         return json({ property: prop, views_by_source: bySource.results, views_by_day: byDay.results, load: loadMs });
     }
 
-    // 物件更新（status / expires_at / title / description / image_url / scene_url / org_id）
+    // 物件更新（status / expires_at / title / description / image_url / scene_url / org_id / address / lat / lng）
     if ((m = path.match(/^\/api\/admin\/properties\/([a-z0-9-]+)$/)) && method === 'PATCH') {
         const b = await request.json();
-        const allowed = ['title', 'description', 'scene_url', 'image_url', 'status', 'expires_at', 'org_id'];
+        const allowed = ['title', 'description', 'scene_url', 'image_url', 'address', 'status', 'expires_at', 'org_id'];
         const sets = [];
         const vals = [];
         for (const k of allowed) {
             if (k in b) { sets.push(k + ' = ?'); vals.push(b[k] === null ? null : String(b[k])); }
         }
+        for (const k of ['lat', 'lng']) {
+            if (k in b) { sets.push(k + ' = ?'); vals.push(num(b[k])); }
+        }
+        if ('listed' in b) { sets.push('listed = ?'); vals.push(b.listed ? 1 : 0); }
         if (!sets.length) return json({ error: 'no updatable fields' }, 400);
         sets.push("updated_at = datetime('now')");
         vals.push(m[1]);
