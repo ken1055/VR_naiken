@@ -7,6 +7,7 @@ OGP・シーン設定を注入して配信する。閲覧イベント（beacon�
 ```
 GET  /p/{id}          物件ビューア（OGP注入・期限判定。?s=sns|portal|qr|mail で流入元を記録）
 GET  /p/{id}/qr.svg   QRコード（?s= を焼き込み。既定 "qr"）
+GET  /api/properties  プラットフォーム（地図・一覧）用の公開リスト。listed=1 の掲載中物件だけ
 POST /api/e           閲覧イベント beacon（main.js が自動送信）
 *    /api/admin/...   物件・業者CRUD + 集計（Authorization: Bearer ADMIN_TOKEN）
 ```
@@ -32,6 +33,7 @@ npm run dev                     # http://127.0.0.1:8787
 cd vr-naiken/worker
 npx wrangler login
 npx wrangler d1 create vr-naiken        # 表示された database_id を wrangler.toml に貼る
+# ※ 既に D1 を作ってスキーマを当てている場合、address/lat/lng/listed 列は ALTER TABLE で足す
 npm run db:init:remote                  # 本番 D1 にスキーマ適用
 npx wrangler secret put ADMIN_TOKEN     # 長いランダム文字列を設定
 npx wrangler deploy
@@ -70,6 +72,28 @@ curl "$BASE/api/admin/properties/{id}" -H "Authorization: Bearer $TOKEN"
 
 # 掲載終了（成約時）: status を archived に
 curl -X PATCH "$BASE/api/admin/properties/{id}" -H "Authorization: Bearer $TOKEN" -d '{"status":"archived"}'
+```
+
+### 物件一覧からまとめて登録
+
+```bash
+# properties.tsv（git 非管理）: 物件名 <TAB> バケット内フォルダ [<TAB> 住所 <TAB> 緯度 <TAB> 経度]
+#   例) 10月1日<TAB>10月1日/部屋
+node scripts/make_seed.js properties.tsv > seed.sql     # ID はランダム。登録済みフォルダは飛ばす
+npx wrangler d1 execute vr-naiken --remote --file=seed.sql
+```
+
+`scene_url` はフォルダ URL で登録する。ビューアは manifest.json → point_cloud.compressed.ply →
+point_cloud.ply の順に探すので、補正版（manifest.json 付き）をアップロードすると同じ `/p/{id}` のまま差し替わる。
+
+### プラットフォームに載せる（地図・一覧）
+
+`address` / `lat` / `lng` を入れて `listed: true` にすると `GET /api/properties` に出る。
+`listed` が false（既定）の物件は、これまで通り URL を知っている人だけが見られる。
+
+```bash
+curl -X PATCH "$BASE/api/admin/properties/{id}" -H "Authorization: Bearer $TOKEN" \
+  --data-binary '{"listed":true,"address":"京都市東山区…","lat":35.009,"lng":135.776}'
 ```
 
 `scene_url` は README.md 記載の従来 `?url=` に渡していた URL と同じもの

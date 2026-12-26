@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS properties (
     description TEXT NOT NULL DEFAULT '',              -- OGP 説明文
     scene_url  TEXT NOT NULL,                          -- GCS の .ply/.splat/フォルダ/.jpg URL
     image_url  TEXT NOT NULL DEFAULT '',               -- OGP 画像 (空なら既定の ogp.png)
+    address    TEXT NOT NULL DEFAULT '',               -- 所在地（プラットフォームの地図・検索用。番地まで出すかは任意）
+    lat        REAL,                                   -- 緯度（地図ピン用。NULL = 地図に出さない）
+    lng        REAL,                                   -- 経度
+    listed     INTEGER NOT NULL DEFAULT 0,             -- 1 = プラットフォーム（地図・一覧）に載せる。0 = URL を知る人だけ
     status     TEXT NOT NULL DEFAULT 'active',         -- active | archived | deleted
     expires_at TEXT,                                   -- 掲載期限 (ISO8601)。NULL = 無期限
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
