@@ -311,6 +311,18 @@ function runPipeline(job, folder, rebuild) {
         if (rebuild) rest.push('--rebuild-collider');
         return runStep(job, '② コリジョン生成 → ③ 圧縮', PYTHON, pyArgs(path.join(TOOLS, 'optimize_scene.py'), rest));
     });
+    // 初期視点・テレポート・ガラス箱の下書き（<基準名>.json が無いときだけ。手で作った設定は上書きしない）
+    p = p.then(function () {
+        if (fs.existsSync(base + '.json')) {
+            emit(job, 'log', info.base + '.json があるので、視点・テレポートの下書きは作りません');
+            return;
+        }
+        if (!fs.existsSync(base + '.hmap.json')) return;
+        return runStep(job, '下書き作成（初期視点・テレポート候補）', process.execPath,
+            [path.join(TOOLS, 'build_scene_draft.js'), base + '.hmap.json']).then(function () {
+            emit(job, 'log', 'ビューアで開くと下書きが読み込まれます。「【自動】」の付いた項目に名前を付け、小部屋には 360度画像を選んでから「位置を保存」してください');
+        });
+    });
     p.then(function () {
         var after = inspectFolder(folder);
         var summary = {
@@ -329,6 +341,20 @@ function runPipeline(job, folder, rebuild) {
 
 var GCLOUD = which('gcloud');
 
+// build_scene_draft.js の下書きが確認されないまま公開されそうなら知らせる（止めはしない）
+function draftWarnings(sceneJson) {
+    var out = [];
+    try {
+        var sc = JSON.parse(fs.readFileSync(sceneJson, 'utf8'));
+        (sc.teleports || []).forEach(function (t) {
+            var auto = /^【自動】/.test(t.label || '');
+            if (auto) out.push('テレポート「' + t.label + '」は自動の仮の名前のままです');
+            if (!t.menuOnly && t.destinationUrl === '') out.push('テレポート「' + (t.label || '') + '」の 360度画像が未設定です');
+        });
+    } catch (e) { /* .json が無い・読めないときは何も言わない */ }
+    return out;
+}
+
 function runUpload(job, folder, name) {
     var info = inspectFolder(folder);
     if (!info.ok) return finish(job, new Error(info.error));
@@ -344,6 +370,7 @@ function runUpload(job, folder, name) {
     else if (info.hmapStale) return finish(job, new Error('.hmap.json が原本より古いです。「実行」で作り直してください'));
     busy[folder] = job.id;
     job.folder = folder;
+    draftWarnings(path.join(folder, info.base + '.json')).forEach(function (w) { emit(job, 'log', '注意: ' + w); });
 
     var dest = 'gs://' + BUCKET + '/' + name + '/';
     // フォルダ URL で開けるように manifest.json を作る（ビューアは manifest.ply を読む）
